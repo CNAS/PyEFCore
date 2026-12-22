@@ -1,0 +1,108 @@
+name: Publish to PyPI
+
+# 打 tag（形如 v0.3.0）即发布。为什么用 tag 而不是 push main：
+# PyPI 的版本号不可删除、不可覆盖，每次 push 都发一次会白白烧掉版本号。
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  # 发布前先跑测试。跳过测试直接发的代价是：出错只能再加一个版本号修。
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      # PostgreSQL 集成测试默认跳过（test_postgres.py 靠 PYEFCORE_TEST_PG_URL
+      # 决定跑不跑）。这里只跑 SQLite，保证基础逻辑在四个版本上都成立。
+      - name: Run tests
+        run: python -m pytest -q
+
+  build:
+    name: Build
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+
+      # twine check 只校验元数据与 README 渲染，不检查代码内容。
+      # 所以额外解压 wheel 核对版本号与默认表名 —— 这两个是最容易发错的。
+      - name: Verify wheel contents
+        run: |
+          python - <<'PY'
+          import re, zipfile, pathlib
+
+          wheel = next(pathlib.Path("dist").glob("*.whl"))
+          with zipfile.ZipFile(wheel) as zf:
+              cfg = zf.read("pyefcore/config.py").decode("utf-8")
+              about = zf.read("pyefcore/__about__.py").decode("utf-8")
+
+          version = re.search(r'__version__\s*=\s*"([^"]+)"', about).group(1)
+          table = re.search(r'history_table:\s*str\s*=\s*"([^"]+)"', cfg).group(1)
+
+          tag = "${{ github.ref_name }}".lstrip("v")
+          assert version == tag, f"tag {tag} 与包内版本 {version} 不一致"
+          assert table == "__PyEFMigrationsHistory", f"历史表名不对: {table}"
+          print(f"OK  version={version}  history_table={table}")
+          PY
+
+      - name: Check metadata
+        run: python -m pip install twine && python -m twine check dist/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+
+    # Trusted Publishing：靠 OIDC 换取短期凭据，不需要在仓库里存 API token。
+    # PyPI 侧需在项目 Settings → Publishing 里登记：
+    #   Owner: CNAS   Repository: PyEFCore   Workflow: publish.yml   Environment: pypi
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pyefcore/
+
+    permissions:
+      id-token: write # OIDC 换取 PyPI 凭据，必须
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -48,8 +48,13 @@ dev = ["pytest>=8.0", "build>=1.2", "twine>=5.0"]
 [project.scripts]
 pyefcore = "pyefcore.cli:main"
 
-# 不写 [project.urls]：原先的 Homepage/Issues 指向 github.com/example/pyefcore，
-# 那个仓库并不存在。发布到 PyPI 后用户点进去看到 404 比没有链接更差。
+# 仓库已真实存在（github.com/CNAS/PyEFCore）。以前留空是因为 Homepage/Issues
+# 指向 github.com/example/pyefcore，那个仓库不存在 —— 点进去 404 比没有链接更差。
+[project.urls]
+Homepage = "https://github.com/CNAS/PyEFCore"
+Repository = "https://github.com/CNAS/PyEFCore"
+Issues = "https://github.com/CNAS/PyEFCore/issues"
+Changelog = "https://github.com/CNAS/PyEFCore/blob/main/README.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pyefcore"]
