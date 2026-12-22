@@ -1,7 +1,9 @@
 # ============================================================
-# pyefcore · 独立仓库 .gitignore
+# pyefcore · 本仓库 .gitignore
 #
-# 本仓库是 pyefcore 包的唯一真源，发布到 PyPI（pypi.org/project/pyefcore）。
+# 本仓库是 pyefcore 包的唯一真源（github.com/CNAS/PyEFCore），
+# 以 git submodule 形式挂在 MultiSensorySystem 的 pyefcore/ 下，
+# 发布到 PyPI（pypi.org/project/pyefcore）。
 # 只排除四类：依赖、可重建的构建产物、缓存、本地配置。
 # ============================================================
 
