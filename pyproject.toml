@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pyefcore"
+version = "0.3.0"
+description = "EF Core style migrations for Python: offline model diff, one history row per migration, and DDL applied in the same transaction as the history write. Supports SQLite and PostgreSQL."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "pyefcore contributors" }]
+keywords = [
+    "migrations", "sqlalchemy", "efcore", "dotnet-ef", "schema-migration",
+    "database", "sqlite", "postgresql", "psycopg2", "ddl",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+# 0.2.0 起不再依赖 alembic：迁移的比对、脚本生成、执行、历史记录全部自研，
+# alembic 只是一个可参考的同生态工具。留着它会让用户以为还有一层 Alembic
+# 在管事务，而"DDL 与历史同事务"恰恰是 0.2.0 存在的理由。
+dependencies = [
+    "sqlalchemy>=2.0",
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+# 迁移用**同步**连接，所以 SQLite 不需要装任何东西（标准库自带 sqlite3），
+# PostgreSQL 只需要同步驱动 psycopg2-binary。
+postgres = ["psycopg2-binary>=2.9"]
+# 项目模型层跑异步（FastAPI + asyncpg）时的驱动。注意 asyncpg 只服务于
+# 你的业务查询：本包的迁移与历史表仍走同步连接，所以这里必须一并带上
+# psycopg2-binary，否则 install 完 pyefcore 依然跑不起来。
+async = ["asyncpg>=0.29", "aiosqlite>=0.20", "psycopg2-binary>=2.9"]
+dev = ["pytest>=8.0", "build>=1.2", "twine>=5.0"]
+
+[project.scripts]
+pyefcore = "pyefcore.cli:main"
+
+# 不写 [project.urls]：原先的 Homepage/Issues 指向 github.com/example/pyefcore，
+# 那个仓库并不存在。发布到 PyPI 后用户点进去看到 404 比没有链接更差。
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pyefcore"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/pyefcore", "tests", "README.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

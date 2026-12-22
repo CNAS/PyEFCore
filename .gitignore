@@ -1,0 +1,40 @@
+# ============================================================
+# pyefcore · 独立仓库 .gitignore
+#
+# 本仓库是 pyefcore 包的唯一真源，发布到 PyPI（pypi.org/project/pyefcore）。
+# 只排除四类：依赖、可重建的构建产物、缓存、本地配置。
+# ============================================================
+
+# ---------- 依赖与虚拟环境 ----------
+.venv/
+venv/
+*.egg-info/
+
+# ---------- 构建产物（可重建，发布时现出）----------
+dist/
+build/
+
+# ---------- Python 字节码与工具缓存 ----------
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ---------- 本地配置（可能含数据库口令）----------
+.env
+.env.*
+!.env.example
+# 本地迁移工作区：测试时生成的快照与脚本，不随包走
+pyefcore.toml
+
+# ---------- 编辑器与系统 ----------
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
