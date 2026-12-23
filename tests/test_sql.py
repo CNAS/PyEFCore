@@ -411,3 +411,103 @@ class TestServerDefaultRendering:
         sql = _joined(_render([op], before, after, "postgresql"))
         assert "DEFAULT now()" in sql
         assert "'now()'" not in sql
+
+
+class TestCustomTypes:
+    """自定义列类型的注册与解析。
+
+    背景：PyEFCore 默认把认不出的类型原样保留成 ``UserDefinedType``，
+    生成 DDL 够用，但 ``type_class()`` 拿不到东西。``register_type()``
+    补的是「能按类型名拿到类型类」这一层，而不是「能否生成 DDL」——
+    后者本来就成立，这里也一并锁住，防止将来改动把它弄坏。
+    """
+
+    @staticmethod
+    def _vector_cls():
+        from sqlalchemy.types import UserDefinedType
+
+        class Vector(UserDefinedType):
+            cache_ok = True
+
+            def __init__(self, dim: int = 128) -> None:
+                self.dim = dim
+
+            def get_col_spec(self, **kw: object) -> str:
+                return f"VECTOR({self.dim})"
+
+        return Vector
+
+    def test_unregistered_type_is_preserved_verbatim(self) -> None:
+        """没注册也要能原样保留 —— 这是「不静默替换坏数据」的底线。"""
+        from pyefcore.sql.generator import type_from_text
+
+        spec = type_from_text("GEOMETRY(Point)").get_col_spec()
+        assert spec == "GEOMETRY(Point)"
+
+    def test_register_then_resolve_by_name(self) -> None:
+        from pyefcore.sql.generator import register_type, type_class, unregister_type
+
+        Vector = self._vector_cls()
+        register_type("VECTOR", Vector)
+        try:
+            assert type_class("VECTOR") is Vector
+            # 大小写不敏感
+            assert type_class("vector") is Vector
+        finally:
+            unregister_type("VECTOR")
+
+        # 注销后回到「认不出」
+        assert type_class("VECTOR") is None
+
+    def test_register_then_parse_with_args(self) -> None:
+        from pyefcore.sql.generator import register_type, type_from_text, unregister_type
+
+        register_type("VECTOR", self._vector_cls())
+        try:
+            instance = type_from_text("VECTOR(256)")
+            assert instance.dim == 256
+            assert instance.get_col_spec() == "VECTOR(256)"
+            # 无参数时用默认值
+            assert type_from_text("VECTOR").dim == 128
+        finally:
+            unregister_type("VECTOR")
+
+    def test_duplicate_registration_requires_override(self) -> None:
+        """静默覆盖会让「迁移为什么生成了别的类型」无从排查，必须显式拒绝。"""
+        from pyefcore.sql.generator import register_type, unregister_type
+
+        register_type("VECTOR", self._vector_cls())
+        try:
+            with pytest.raises(ValueError, match="已存在于已注册映射"):
+                register_type("VECTOR", self._vector_cls())
+            # 内置类型同样受保护
+            with pytest.raises(ValueError, match="已存在于内置映射"):
+                register_type("JSON", self._vector_cls())
+            # 显式 override 才放行
+            register_type("JSON", self._vector_cls(), override=True)
+            from pyefcore.sql.generator import type_class
+
+            assert type_class("JSON").__name__ == "Vector"
+            unregister_type("JSON")
+        finally:
+            unregister_type("VECTOR")
+
+    def test_name_with_parentheses_is_rejected(self) -> None:
+        from pyefcore.sql.generator import register_type
+
+        with pytest.raises(ValueError, match="只写裸名"):
+            register_type("VECTOR(128)", self._vector_cls())
+
+    def test_registered_types_snapshot_excludes_builtin(self) -> None:
+        from pyefcore.sql.generator import register_type, registered_types, unregister_type
+
+        baseline = registered_types()
+        register_type("VECTOR", self._vector_cls())
+        try:
+            current = registered_types()
+            assert "VECTOR" in current
+            # 内置的不该出现在快照里
+            assert "INTEGER" not in current
+            assert len(current) == len(baseline) + 1
+        finally:
+            unregister_type("VECTOR")

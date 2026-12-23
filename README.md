@@ -47,6 +47,21 @@
 >
 > 迁移路径见下方 [从 0.1.x 升级](#从-01x-升级)。
 
+> ## 0.3.2：自定义列类型可注册
+>
+> 新增 `register_type()` / `unregister_type()` / `registered_types()`，让 `type_class()` 能认出业务自定义类型（如 `VECTOR(128)`）。
+>
+> ```python
+> from pyefcore.sql.generator import register_type
+> from myapp.types import Vector
+>
+> register_type("VECTOR", Vector)          # 之后 type_class("vector") 返回 Vector
+> ```
+>
+> **不注册也能用**：`add` 照常生成 DDL，类型名原样保留，只是 `type_class()` 返回 `None`。
+> 注册是**进程级**的，且必须在 `add` 之前完成 —— 命令行入口不加载业务代码，所以要在 `pyefcore.toml` 的 `metadata` 指向的模块里调用（例如模型包的 `__init__.py`）。
+> 详见[自定义列类型](#自定义列类型)。
+
 ---
 
 ## 它解决的问题
@@ -444,6 +459,48 @@ EF Core 的对策是约束名由约定（convention）确定性生成，从不�
 ```
 
 注意 `ck` 那条带 `%(constraint_name)s`：写 `CheckConstraint(..., name="age_positive")` 会得到 `ck_<表>_age_positive`。**写 `name="ck_age_positive"` 会得到双重前缀** `ck_<表>_ck_age_positive`——所以 CHECK 的 `name=` 只写裸名。
+
+---
+
+## 自定义列类型
+
+数据库扩展类型（PostgreSQL 的 `vector`、`inet`、`geometry`，MySQL 的 `enum` 等）不在内置映射表里。默认行为是**原样保留**：类型字符串会照抄进 DDL，不会被替换成别的东西，数据库自己会判断合法性。
+
+但「保留」不等于「理解」—— `type_class('VECTOR')` 会返回 `None`。想按类型名拿到类型类（自定义序列化、类型检查、按类型分支的逻辑），用 `register_type()` 注册：
+
+```python
+from sqlalchemy.types import UserDefinedType
+from pyefcore.sql.generator import register_type
+
+class Vector(UserDefinedType):
+    cache_ok = True
+
+    def __init__(self, dim: int = 128) -> None:
+        self.dim = dim
+
+    def get_col_spec(self, **kw: object) -> str:
+        return f"VECTOR({self.dim})"
+
+register_type("VECTOR", Vector)
+```
+
+注册后：
+
+| 调用 | 结果 |
+|---|---|
+| `type_from_text("VECTOR(128)")` | `Vector(128)` 实例（带参数按位置传） |
+| `type_from_text("VECTOR")` | `Vector()` 实例（默认参数） |
+| `type_class("VECTOR")` | `Vector` 类本身 |
+| `type_class("vector")` | 同上（大小写不敏感） |
+
+**注册规则**：
+
+- 只写裸名（`VECTOR`），带括号会被拒 —— 参数是文本的一部分，不是名字的一部分
+- 重复注册抛 `ValueError`，要覆盖（含内置）必须显式 `override=True`。静默覆盖会让「迁移为什么生成了别的类型」无从排查
+- 注册是**进程级**的，进程退出即消失。`unregister_type()` 主要给测试用，避免用例之间互相污染
+- `registered_types()` 返回当前注册快照，**不含内置类型**
+
+**必须在 `add` / 生成 DDL 之前完成注册。** 命令行入口不会自动加载业务代码，所以要在 `pyefcore.toml` 的 `metadata` 指向的模块里调用 `register_type()`（例如模型包的 `__init__.py`）。没注册时 DDL 仍会正确生成（原样保留），只是拿不到类型类。
 
 ---
 
