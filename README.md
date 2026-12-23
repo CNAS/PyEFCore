@@ -47,6 +47,23 @@
 >
 > 迁移路径见下方 [从 0.1.x 升级](#从-01x-升级)。
 
+> ## 0.3.3：两个会让结构悄悄变错的修复
+>
+> **SQLite 新建表时不再丢唯一约束与索引。** 同一条迁移里先 `CreateTable` 再 `AddUniqueConstraint` / `CreateIndex` 时，
+> SQLite 方言会把这张表判成"要重建"，而重建在 `before` 快照里找不到旧表，直接返回空 ——
+> **建表语句出来了，约束和索引被静默吞掉，迁移还报成功**。现在新建的表由一条路径一次建全（列 + 主键 + 约束），索引随后补上。
+> PostgreSQL 侧一直是三条语句，两边终于一致。
+>
+> **`BYTEA` 现在认得出，按方言各自渲染。** 内置类型表原来只有 `BLOB` 没有 `BYTEA`。
+> 迁移快照按 PostgreSQL 渲染成 `BYTEA`，SQLite 重放同一份脚本时认不出，原样照抄 ——
+> SQLite 对 `BYTEA` 取 NUMERIC 亲和性（既不匹配 `BLOB` 也不匹配 `TEXT`），二进制列变成"数字列"。
+> 现在 `BYTEA` 与 `BLOB` 指向同一个 `LargeBinary`：PostgreSQL 仍渲染 `BYTEA`，SQLite 渲染 `BLOB`。
+>
+> **已有 SQLite 库需要修一次**：如果某个二进制列是按旧逻辑建的，它的表定义里写的是 `BYTEA`。
+> 用 `--recreate` 重建，或按 §「类型」里给出的重建流程改一次。`--check` 报 `类型→BLOB` 就是这类残留。
+>
+> 无需改模型、无需改迁移脚本。
+
 > ## 0.3.2：自定义列类型可注册
 >
 > 新增 `register_type()` / `unregister_type()` / `registered_types()`，让 `type_class()` 能认出业务自定义类型（如 `VECTOR(128)`）。

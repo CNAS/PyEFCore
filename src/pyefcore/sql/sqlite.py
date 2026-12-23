@@ -46,6 +46,7 @@ from pyefcore.ops import (
     AddUniqueConstraint,
     AlterColumn,
     CreateIndex,
+    CreateTable as CreateTableOp,
     DropCheckConstraint,
     DropColumn,
     DropForeignKey,
@@ -134,8 +135,17 @@ class SQLiteDialect(Dialect):
         before: Snapshot,
         after: Snapshot,
     ) -> list[Statement]:
-        """需要重建表的操作按表合并，其余照常逐条翻译。"""
-        rebuild = self._rebuild_set(ops)
+        """需要重建表的操作按表合并，其余照常逐条翻译。
+
+        新建的表走另一条路：它没有旧结构可重建，而 ``CreateTable`` 只建列与主键，
+        约束 / 索引在 diff 里是后续独立操作。SQLite 没有 ``ADD CONSTRAINT``，
+        这些操作落不到 native ALTER 上，曾经被"合并进重建"的逻辑静默吞掉
+        （``_rebuild`` 找不到旧表就返回空），结果表建出来了、唯一约束和索引全丢。
+        所以本次新建的表统一由 :meth:`_create_full` 一次建出最终形态。
+        """
+        created = self._created_tables(ops, before=before, after=after)
+        # 新建的表不参与"重建"：它没有旧结构，重建分支只会返回空
+        rebuild = self._rebuild_set(ops) - created
         # 每张表本次有哪些列改了名：重建搬数据时要按旧名取、写进新列
         renames = _renames_by_table(ops)
         statements: list[Statement] = []
@@ -143,6 +153,14 @@ class SQLiteDialect(Dialect):
 
         for op in ops:
             table = getattr(op, "table", None)
+
+            if table in created:
+                # 本次新建的表：所有操作都已由一次 _create_full 覆盖，
+                # 第一条 CreateTable 处统一产出，后续约束 / 索引不再单独执行。
+                if isinstance(op, CreateTableOp) and table not in done:
+                    done.add(table)
+                    statements.extend(self._create_full(table, after))
+                continue
 
             if table in rebuild:
                 # 这张表的全部结构变更由一次重建承担。``RenameColumn`` 也走
@@ -212,6 +230,63 @@ class SQLiteDialect(Dialect):
                 targets.add(op.table)
 
         return targets
+
+    def _created_tables(
+        self,
+        ops: list[MigrationOperation],
+        *,
+        before: Snapshot,
+        after: Snapshot,
+    ) -> set[str]:
+        """本次迁移里**新建**的表（``before`` 里没有、``after`` 里才有）。
+
+        判据用 ``before`` 而不是 ``after``：``CREATE TABLE`` 之后表当然在
+        ``after`` 里，那样每张表都会被误判成"新建"。这里要的正是
+        "这张表在执行这条迁移之前还不存在"。
+
+        同时排除被 ``RenameTable`` 排除的那一类：改名的表在 ``before`` 里
+        有旧名、``after`` 里是新名，用新名去 ``before`` 查会查不到，
+        但它不是新建，重建逻辑另有分支处理。
+
+        ``after`` 里也必须有这张表：没有就说明拿不到最终结构（离线渲染时
+        快照可能为空），此时不能走"一次建全"，否则连 ``CREATE TABLE`` 都
+        产不出来。让它退回逐条处理的老路，至少建表本身会照常生成。
+        """
+        renamed_new = {op.new_name for op in ops if isinstance(op, RenameTable)}
+        created: set[str] = set()
+        for op in ops:
+            if not isinstance(op, CreateTableOp):
+                continue
+            if op.table in renamed_new:
+                continue
+            if before.table(op.table) is None and after.table(op.table) is not None:
+                created.add(op.table)
+        return created
+
+    def _create_full(self, table: str, after: Snapshot) -> list[Statement]:
+        """一次建出新表的**最终形态**：列 + 主键 + 约束，再补索引。
+
+        与 ``generator.create_table_op`` 的区别：那里刻意只建列与主键，
+        把约束 / 索引留给后续独立操作（保证被引用的表先建好）。SQLite 没有
+        ``ADD CONSTRAINT``，这条"留给后续"的路走不通，只能在这里一次建全。
+
+        索引仍然分开建：``CREATE INDEX`` 在 SQLite 上是独立语法，塞进
+        ``CREATE TABLE`` 里渲染不出来。
+        """
+        snapshot = after.table(table)
+        if snapshot is None:
+            # 走不到这里：``_created_tables`` 已保证 ``after`` 里有这张表。
+            # 留着返回空是为了让"调用方漏判"退化成少一条语句，而不是崩掉整个迁移。
+            return []
+
+        from sqlalchemy.schema import CreateTable
+
+        built = generator.build_table(
+            snapshot,
+            include_constraints=True,
+            include_indexes=False,
+        )
+        return [CreateTable(built), *self._recreate_indexes(snapshot)]
 
     #: 加 NOT NULL 无默认值的列时是否假定表里已有数据。
     #: 默认按"有数据"处理：空表上重建也没有代价，而有数据时直接

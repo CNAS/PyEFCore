@@ -309,6 +309,52 @@ class TestCreate:
         assert "CREATE INDEX" in sql
         assert "WHERE" in sql
 
+    def test_sqlite_new_table_keeps_constraint_added_in_same_migration(self) -> None:
+        """新建表 + 加唯一约束落在同一条迁移里，约束不能丢。
+
+        实测过的真实故障：``CreateTable`` 之后紧跟 ``AddUniqueConstraint``，
+        SQLite 会把这张表判成"要重建"，而 ``_rebuild`` 在 ``before`` 里找不到
+        旧表就返回空 —— 建表语句产出了，唯一约束与索引被静默吞掉，迁移还报成功。
+        """
+        from pyefcore.ops import ColumnSpec, CreateTable as CreateTableOp
+
+        after = _snap(
+            _table(
+                "gadget",
+                _col("id", primary_key=True, nullable=False),
+                _col("email", "VARCHAR(100)", nullable=False),
+                unique_constraints=(
+                    UniqueConstraintOp(name="uq_gadget_email", columns=["email"]),
+                ),
+                indexes=(IndexOp(name="ix_gadget_email", columns=["email"]),),
+            )
+        )
+        ops = [
+            CreateTableOp(
+                table="gadget",
+                columns=[
+                    ColumnSpec(name="id", type="INTEGER", primary_key=True, nullable=False),
+                    ColumnSpec(name="email", type="VARCHAR(100)", nullable=False),
+                ],
+            ),
+            AddUniqueConstraint(
+                table="gadget",
+                unique=UniqueConstraintOp(name="uq_gadget_email", columns=["email"]),
+            ),
+            CreateIndex(
+                table="gadget",
+                index=IndexOp(name="ix_gadget_email", columns=["email"]),
+            ),
+        ]
+        sql = _joined(_render(ops, Snapshot(), after, "sqlite"))
+        assert "CREATE TABLE" in sql.upper()
+        # 约束必须在建表语句里（SQLite 没有 ADD CONSTRAINT）
+        assert "uq_gadget_email" in sql
+        assert "ADD CONSTRAINT" not in sql.upper()
+        # 索引照样单独建
+        assert "CREATE INDEX" in sql.upper()
+        assert "ix_gadget_email" in sql
+
 
 # --------------------------------------------------------------------------- #
 # 外键
@@ -443,6 +489,46 @@ class TestCustomTypes:
 
         spec = type_from_text("GEOMETRY(Point)").get_col_spec()
         assert spec == "GEOMETRY(Point)"
+
+    def test_bytea_renders_per_dialect(self) -> None:
+        """``BYTEA`` 必须认成 ``LargeBinary``，按方言各自渲染。
+
+        实测过的真实故障：内置表只有 ``BLOB`` 没有 ``BYTEA``。迁移快照按
+        PostgreSQL 渲染成 ``BYTEA``，SQLite 重放同一份脚本时认不出，原样照抄
+        —— 得到的列亲和性是 NUMERIC，二进制语义彻底错位。
+        """
+        from sqlalchemy import LargeBinary
+
+        from pyefcore.sql.generator import type_class, type_from_text
+
+        assert type_class("BYTEA") is LargeBinary
+        # 大小写不敏感
+        assert type_class("bytea") is LargeBinary
+
+        typ = type_from_text("BYTEA")
+        assert str(typ.compile(dialect=sqlite.dialect())).upper() == "BLOB"
+        assert str(typ.compile(dialect=postgresql.dialect())).upper() == "BYTEA"
+
+    def test_bytea_in_create_table_renders_blob_on_sqlite(self) -> None:
+        """建表路径也要走同一份映射，不能只在 ``type_from_text`` 里对。"""
+        after = _snap(
+            _table(
+                "face",
+                _col("id", primary_key=True, nullable=False),
+                _col("embedding", "BYTEA", nullable=False),
+            )
+        )
+        ops = [
+            CreateTable(table="face", columns=[
+                ColumnSpec(name="id", type="INTEGER", primary_key=True, nullable=False),
+                ColumnSpec(name="embedding", type="BYTEA", nullable=False),
+            ])
+        ]
+        lite = _joined(_render(ops, _snap(), after, "sqlite")).upper()
+        pg = _joined(_render(ops, _snap(), after, "postgresql")).upper()
+        assert "EMBEDDING BLOB" in lite
+        assert "BYTEA" not in lite
+        assert "EMBEDDING BYTEA" in pg
 
     def test_register_then_resolve_by_name(self) -> None:
         from pyefcore.sql.generator import register_type, type_class, unregister_type

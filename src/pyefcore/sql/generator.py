@@ -80,6 +80,11 @@ _TYPE_TABLE: dict[str, type] = {
     "FLOAT": sa_types.Float,
     "DOUBLE PRECISION": sa_types.Float,
     "BLOB": sa_types.LargeBinary,
+    # ``BYTEA`` 是 ``LargeBinary`` 在 PostgreSQL 上的渲染名，与 ``BLOB`` 指同一个
+    # 类型。必须收进内置表：迁移脚本内嵌的快照按 PG 方言渲染，SQLite 侧重放同一份
+    # 脚本时会读到 ``BYTEA``；认不出就原样照抄，SQLite 会对 ``BYTEA`` 取 NUMERIC
+    # 亲和性（既不匹配 ``BLOB`` 也不匹配 ``TEXT``），二进制列就此变成"数字列"。
+    "BYTEA": sa_types.LargeBinary,
     "JSON": sa_types.JSON,
     "JSONB": sa_types.JSON,
     "UUID": sa_types.Uuid,
