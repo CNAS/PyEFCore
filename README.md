@@ -47,6 +47,19 @@
 >
 > 迁移路径见下方 [从 0.1.x 升级](#从-01x-升级)。
 
+> ## 0.3.4：类型比对不再被方言写法骗
+>
+> 快照里的类型是**按生成时方言渲染的字符串**（PostgreSQL 下 `TIMESTAMP WITH TIME ZONE`、`BYTEA`），
+> 校验时又用 SQLite 方言重新渲染成 `DATETIME`、`BLOB`，然后裸字符串比较 —— 同一个类型的两种方言写法被判成结构变化。
+> 典型症状是 `--check` 报出一堆「类型 `DATETIME` → `TIMESTAMP WITH TIME ZONE`」，实际库结构是对的。
+>
+> 现在 `model/type_equiv.py` 把两边类型文本还原成 SQLAlchemy 类型对象，再按 SQLite / PostgreSQL / MSSQL 三种方言各渲染一遍，
+> **渲染集合有交集即判等价**；时间类另加语义族标签（`DATETIME` 与 `TIMESTAMP` 文本不同但同义）。
+> 宽度类（`INTEGER`/`BIGINT`、`VARCHAR(16)`/`VARCHAR(32)`、`NUMERIC` 精度）**不并入同类**，照常报出 ——
+> 误报只多一条日志，漏报会丢数据。还原不出的字符串（自定义类型、带 collation）退化为严格比较。
+>
+> 无需改模型、无需改迁移脚本。
+
 > ## 0.3.3：两个会让结构悄悄变错的修复
 >
 > **SQLite 新建表时不再丢唯一约束与索引。** 同一条迁移里先 `CreateTable` 再 `AddUniqueConstraint` / `CreateIndex` 时，
