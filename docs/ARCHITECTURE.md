@@ -74,6 +74,35 @@ EF Core 每个数据库提供程序各写一份 `IMigrationsSqlGenerator`。本�
 | 索引 | `Index` | 列顺序、是否唯一、部分索引条件 |
 | 表/列注释 | `comment=` | PostgreSQL 原生支持，SQLite 忽略 |
 
+#### 类型的比较：先过方言等价判定
+
+快照里存的是**类型字符串**，而字符串是按「生成快照时那个方言」渲染的。
+同一个模型在 PostgreSQL 下写出 `TIMESTAMP WITH TIME ZONE`、`BYTEA`，
+在 SQLite 下写出 `DATETIME`、`BLOB` —— 直接比字符串就会把方言差异报成结构变化，
+进而生成改坏类型的迁移。
+
+所以 `ModelDiffer` 比类型时走 `model/type_equiv.py` 的 `is_equivalent`，不裸比 `!=`：
+
+1. 把两边的类型字符串还原成 SQLAlchemy 类型对象
+2. 各在 PostgreSQL / SQL Server / SQLite 三个方言下渲染，取**渲染集合**
+3. **集合相交即等价**
+
+| 判定 | 结果 |
+|---|---|
+| `TIMESTAMP WITH TIME ZONE` ↔ `DATETIME` / `TIMESTAMP` / `DATETIME2` | 等价（时间族） |
+| `BYTEA` ↔ `BLOB` ↔ `VARBINARY(MAX)` | 等价（二进制族） |
+| `VARCHAR(16)` ↔ `VARCHAR(32)` | **不等价**，必须报 |
+| `INTEGER` ↔ `BIGINT` | **不等价**，必须报 |
+| `NUMERIC(10, 2)` ↔ `NUMERIC(10, 4)` | **不等价**，必须报 |
+| 还原不出来的字符串（自定义类型、带 collation） | 退化为严格字符串比较 |
+
+**为什么不规范化成某个基准字符串**：没有中立方言。SQLite 把 `BLOB` 与 `VARBINARY`
+都当亲和类型，PostgreSQL 没有 `BLOB`，SQL Server 的 `TIMESTAMP` 是行版本号而不是时间戳。
+选谁做基准都会在别的方言上出错；集合相交对任意方言对都成立。
+
+**宽度类差异不并入「同类」**：`INTEGER` 与 `BIGINT` 都能解析成整数类型，但宽度不同
+是真实的结构变化，必须生成迁移 —— 误报只是多一条日志，漏报会丢数据。
+
 ### 2.5.2 数据库看不见的（**必须忽略**）
 
 | 要素 | 为什么忽略 |
@@ -189,6 +218,7 @@ DEFAULT_NAMING_CONVENTION = {
 pyefcore/
 ├── model/
 │   ├── snapshot.py      模型快照：从 MetaData 抽取可比较的结构，JSON 序列化
+│   ├── type_equiv.py    跨方言类型等价判定（TIMESTAMP↔DATETIME、BYTEA↔BLOB）
 │   └── diff.py          ModelDiffer：两份快照 → 操作列表
 ├── ops/
 │   ├── base.py          MigrationOperation 基类（Pydantic）
@@ -463,7 +493,7 @@ PostgreSQL 集成测试沿用现有约定：`PYEFCORE_TEST_PG_URL` 环境变量�
 |---|---|---|---|
 | 1 | `ops/` 操作对象 | 每个操作能构造、能序列化为 JSON、能反序列化回来；非法输入报错清楚 | 无 |
 | 2 | `model/snapshot.py` | `MetaData` → 快照 → JSON → 快照，往返后**逐字段相等** | 1 |
-| 3 | `model/diff.py` | 加表/删表/加列/删列/改类型/改可空/加外键/加索引，各自产出正确的操作列表；无变化时返回空列表 | 2 |
+| 3 | `model/diff.py` | 加表/删表/加列/删列/改类型/改可空/加外键/加索引，各自产出正确的操作列表；无变化时返回空列表；**跨方言同名类型（`TIMESTAMP WITH TIME ZONE` ↔ `DATETIME`、`BYTEA` ↔ `BLOB`）不产生操作** | 2 |
 | 4 | `store/repository.py` | 建表/插入/查询/删除；表结构与 EF Core 一致（2 列，MigrationId 主键） | 1 |
 | 5 | `sql/generator.py` | 操作 → SQL 文本，SQLite 与 PostgreSQL 双方言正确；约束名带引号 | 1 |
 | 6 | `sql/dialect.py` | SQLite 重建表流程；PostgreSQL 原生 ALTER | 5 |

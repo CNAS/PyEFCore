@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 from pyefcore.model.snapshot import ColumnSnapshot, Snapshot, TableSnapshot
+from pyefcore.model.type_equiv import is_equivalent as _type_equivalent
 from pyefcore.ops import (
     AddCheckConstraint,
     AddColumn,
@@ -239,8 +240,13 @@ class ModelDiffer:
         """同一列的差异；无变化返回 ``None``。
 
         ``old_*`` 字段必须填：降级时要用它们改回去，缺失就等于不可逆。
+
+        类型比较走 :func:`pyefcore.model.type_equiv.is_equivalent` 而不是裸 ``!=``：
+        快照里的类型字符串是按生成时的方言渲染的，``TIMESTAMP WITH TIME ZONE`` 与
+        ``DATETIME`` 在 SQLite / PostgreSQL 之间指的是同一种「时间」类型。裸字符串比较
+        会把方言差异报成结构变化，进而生成改坏类型的迁移。详见该模块的说明。
         """
-        type_changed = old.type != new.type
+        type_changed = not _type_equivalent(old.type, new.type)
         nullable_changed = old.nullable != new.nullable
         default_changed = old.server_default != new.server_default
 
