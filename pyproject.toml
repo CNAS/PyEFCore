@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pyefcore"
-version = "0.3.4"
+version = "0.3.5"
 description = "EF Core style migrations for Python: offline model diff, one history row per migration, and DDL applied in the same transaction as the history write. Supports SQLite and PostgreSQL."
 readme = "README.md"
 requires-python = ">=3.13"
